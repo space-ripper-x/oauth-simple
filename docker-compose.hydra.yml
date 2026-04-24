@@ -1,0 +1,77 @@
+version: "3.8"
+
+services:
+  sqlite:
+    image: busybox:1.36
+    command: "chmod -R 777 /mnt/sqlite"
+    volumes:
+      - hydra-sqlite:/mnt/sqlite
+
+  hydra-migrate:
+    image: oryd/hydra:v26.2.0
+    depends_on:
+      sqlite:
+        condition: service_completed_successfully
+    environment:
+      - DSN=sqlite:///mnt/sqlite/db.sqlite?_fk=true&mode=rwc
+    command: migrate -c /etc/config/hydra/hydra.yml sql up -e --yes
+    volumes:
+      - hydra-sqlite:/mnt/sqlite:rw
+      - type: bind
+        source: ./hydra
+        target: /etc/config/hydra
+
+  hydra:
+    image: oryd/hydra:v26.2.0
+    depends_on:
+      hydra-migrate:
+        condition: service_completed_successfully
+    environment:
+      - DSN=sqlite:///mnt/sqlite/db.sqlite?_fk=true&mode=rwc
+    command: serve -c /etc/config/hydra/hydra.yml all --dev
+    ports:
+      - "4444:4444"
+      - "4445:4445"
+      - "5555:5555"
+    volumes:
+      - hydra-sqlite:/mnt/sqlite:rw
+      - type: bind
+        source: ./hydra
+        target: /etc/config/hydra
+
+  consent:
+    image: oryd/hydra-login-consent-node:v26.2.0
+    depends_on:
+      - hydra
+    environment:
+      - HYDRA_ADMIN_URL=http://hydra:4445
+    ports:
+      - "3000:3000"
+
+  go-client:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      - hydra
+      - consent
+    environment:
+      APP_PORT: "3001"
+
+      # Mantém o código compatível com Keycloak,
+      # mas neste compose sobrescreve para Hydra.
+      OAUTH_CLIENT_ID: "go-client"
+      OAUTH_CLIENT_SECRET: "change-me"
+      OAUTH_REDIRECT_URL: "http://localhost:3001/callback"
+
+      # Atenção:
+      # AuthURL precisa ser localhost porque o browser acessa essa URL.
+      OAUTH_AUTH_URL: "http://localhost:4444/oauth2/auth"
+
+      # TokenURL pode ser hydra:4444 porque quem troca o code é o container Go.
+      OAUTH_TOKEN_URL: "http://hydra:4444/oauth2/token"
+    ports:
+      - "3001:3001"
+
+volumes:
+  hydra-sqlite:
